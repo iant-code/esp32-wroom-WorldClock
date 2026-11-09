@@ -343,6 +343,12 @@ static void handleRoot()
         out += line;
     }
 
+    out += "\nEndpoints:\n"
+           "  GET  /coredump      download last crash core dump (ELF)\n"
+           "  POST /clear         wipe boot history, event log, core dump\n"
+           "  POST /wifi/reset    erase saved WiFi, reboot to setup portal\n"
+           "                      (needs -d password=<OTA password>)\n";
+
     out += "\nDecode a backtrace with:\n"
            "  ~/.platformio/packages/toolchain-xtensa-esp32/bin/"
            "xtensa-esp32-elf-addr2line -pfiaC -e "
@@ -419,6 +425,30 @@ static void startOTA()
     ArduinoOTA.begin();
 }
 
+// =============================================================================
+// WiFi re-provisioning
+// WiFiManager only opens its setup portal when the saved network can't be
+// reached, so there's otherwise no way to switch networks while the current
+// one still works.  This erases the saved credentials and reboots; on the next
+// boot WiFiManager finds none and opens the "WorldClock-AP" portal.
+// Protected by the OTA password:
+//   curl -X POST -d password=... http://worldclock.local/wifi/reset
+// =============================================================================
+static void handleWiFiReset()
+{
+    if (server.arg("password") != OTA_PASSWORD) {
+        diagLog("WiFi reset refused: bad password");
+        server.send(403, "text/plain", "Forbidden: wrong or missing password\n");
+        return;
+    }
+    server.send(200, "text/plain",
+                "Saved WiFi erased. Rebooting into setup portal:\n"
+                "join WiFi \"WorldClock-AP\" and browse to 192.168.4.1\n");
+    delay(500);                          // let the response reach the client
+    WiFi.disconnect(true, true);         // wifi off + erase stored credentials
+    diagRestart("wifi-reset");
+}
+
 void diagStartServer()
 {
     if (serverUp) return;
@@ -427,6 +457,7 @@ void diagStartServer()
     server.on("/", HTTP_GET, handleRoot);
     server.on("/coredump", HTTP_GET, handleCoreDump);
     server.on("/clear", HTTP_POST, handleClear);
+    server.on("/wifi/reset", HTTP_POST, handleWiFiReset);
     server.begin();
     serverUp = true;
     diagLog("Diagnostics at http://%s.local/ (%s)", MDNS_NAME,

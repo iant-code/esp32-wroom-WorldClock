@@ -5,6 +5,8 @@
 //                                     recent event log (plain text)
 //   http://worldclock.local/coredump  raw ELF core dump of the last crash
 //   curl -X POST http://worldclock.local/clear   wipe history + core dump
+//   curl -X POST -d password=... http://worldclock.local/wifi/reset
+//                                     erase saved WiFi, reboot into portal
 //
 // Firmware updates over WiFi:  pio run -e ota -t upload
 // =============================================================================
