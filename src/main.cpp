@@ -21,6 +21,7 @@
 #include <WiFi.h>
 #include <WiFiManager.h>
 #include <time.h>
+#include "diag.h"
 
 // ── Hardware ─────────────────────────────────────────────────────────────────
 static constexpr int  SDA_PIN   = 21;
@@ -123,7 +124,7 @@ static void initWiFi()
         lcd->setCursor(0, 1); lcd->print("Restarting device...");
         Serial.println("[WiFi] Portal timed out — restarting");
         delay(3000);
-        ESP.restart();
+        diagRestart("wifi-portal-timeout");
     }
 
     Serial.printf("[WiFi] Connected — IP: %s\n",
@@ -153,7 +154,7 @@ static void syncNTP()
     for (int attempt = 1; attempt <= 30; attempt++) {
         if (getLocalTime(&info, 1000)) {
             ntpSynced = true;
-            Serial.println("[NTP] Sync OK");
+            diagLog("NTP sync OK");
             lcd->setCursor(0, 1); lcd->print("   NTP Synced OK!   ");
             delay(1500);
             return;
@@ -163,7 +164,7 @@ static void syncNTP()
     }
 
     // Sync failed — carry on; the NTP watchdog in loop() will retry.
-    Serial.println("[NTP] Sync failed — will retry");
+    diagLog("NTP sync failed, will retry");
     lcd->setCursor(0, 1); lcd->print("  NTP sync failed!  ");
     delay(2000);
 }
@@ -174,10 +175,34 @@ static void syncNTP()
 // All calls in updateDisplay() use the same underlying UTC epoch value
 // so the displayed times are consistent within a single update cycle.
 // =============================================================================
+//
+// NOTE: newlib's setenv() only reuses the existing "TZ=..." storage when the
+// *current* value is at least as long as the new one; otherwise it mallocs a
+// fresh block and leaks the old one.  Cycling between TZ strings of different
+// lengths every second therefore leaked heap until the device crashed.
+// To avoid that, we reserve one fixed-size TZ buffer once and overwrite it in
+// place thereafter.
+// =============================================================================
+static constexpr size_t TZ_BUF_LEN = 63;   // longest POSIX TZ we'll ever set
+
+static void setTZ(const char* posixTZ)
+{
+    static char* tzBuf = nullptr;
+    if (tzBuf == nullptr) {
+        char placeholder[TZ_BUF_LEN + 1];
+        memset(placeholder, 'X', TZ_BUF_LEN);
+        placeholder[TZ_BUF_LEN] = '\0';
+        setenv("TZ", placeholder, 1);   // one-time allocation of full size
+        tzBuf = getenv("TZ");           // points into that allocation
+    }
+    strncpy(tzBuf, posixTZ, TZ_BUF_LEN);
+    tzBuf[TZ_BUF_LEN] = '\0';
+    tzset();
+}
+
 static bool getZoneTime(const char* posixTZ, struct tm* result)
 {
-    setenv("TZ", posixTZ, 1);
-    tzset();
+    setTZ(posixTZ);
     time_t now = time(nullptr);
     return localtime_r(&now, result) != nullptr;
 }
@@ -271,9 +296,11 @@ void setup()
 {
     Serial.begin(115200);
     Serial.println("\n[Boot] World Time Clock starting");
+    diagBegin();          // record why we (re)booted, before anything else
 
     initLCD();
     initWiFi();
+    diagStartServer();    // http://worldclock.local/
     syncNTP();
 }
 
@@ -288,20 +315,20 @@ void setup()
 // =============================================================================
 void loop()
 {
+    diagLoop();
+
     // ── 1. WiFi watchdog ─────────────────────────────────────────────────────
     if (WiFi.status() != WL_CONNECTED) {
         if (!wifiWasLost) {
             wifiWasLost = true;
             wifiLostAt  = millis();
             showWiFiLost();
-            Serial.println("[WiFi] Connection lost");
+            diagLog("WiFi connection lost");
         }
         // After WIFI_LOSS_RESTART_S seconds with no WiFi, restart so that
         // WiFiManager can re-run and prompt for new credentials if needed.
         if ((millis() - wifiLostAt) > (WIFI_LOSS_RESTART_S * 1000UL)) {
-            Serial.println("[WiFi] Cannot reconnect — restarting for WiFiManager");
-            delay(500);
-            ESP.restart();
+            diagRestart("wifi-lost-timeout");
         }
         delay(1000);
         return;
@@ -309,7 +336,7 @@ void loop()
 
     if (wifiWasLost) {
         wifiWasLost = false;
-        Serial.println("[WiFi] Reconnected");
+        diagLog("WiFi reconnected, RSSI %d dBm", WiFi.RSSI());
         syncNTP();   // re-discipline the clock after a gap
     }
 
@@ -332,4 +359,6 @@ void loop()
         lastRefresh = millis();
         updateDisplay();
     }
+
+    delay(10);   // don't spin flat-out; lets lower-priority tasks run
 }
