@@ -104,10 +104,13 @@ There are two ways:
   `WorldClock-AP` portal. A wrong or missing password returns
   `403 Forbidden`, and the attempt is recorded in the event log.
 
-> Note: if the clock loses WiFi for more than 2 minutes while running, it
-> reboots deliberately so that the portal can open if the network has really
-> gone. These show up in the boot history as `cause=wifi-lost-timeout`. They
-> are not crashes.
+> Note: if the clock loses WiFi, it keeps showing the time from its internal
+> clock and puts a `!` in the bottom-right corner of the display. It retries
+> the connection every minute. If WiFi is still gone after 6 hours, it reboots
+> deliberately so that the portal can open if the network has really gone.
+> Before the first NTP time sync after boot, it waits only 2 minutes, because
+> there is no time to show yet. These reboots show up in the boot history as
+> `cause=wifi-lost-timeout`. They are not crashes.
 
 ## Diagnostics
 

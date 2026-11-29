@@ -31,7 +31,12 @@ static constexpr int  LCD_ROWS  = 4;
 
 // ── Timing ───────────────────────────────────────────────────────────────────
 static constexpr uint32_t WIFI_PORTAL_TIMEOUT_S = 180;   // captive portal life
-static constexpr uint32_t WIFI_LOSS_RESTART_S   = 120;   // restart if WiFi MIA
+// Restart if WiFi is gone this long. Before the first NTP sync there is no
+// valid time to show, so give up quickly; once synced, the RTC keeps the
+// clock running on its own, so ride out outages for up to 6 hours.
+static constexpr uint32_t WIFI_LOSS_RESTART_S        = 120;
+static constexpr uint32_t WIFI_LOSS_RESTART_SYNCED_S = 6UL * 3600UL;
+static constexpr uint32_t WIFI_RECONNECT_INTERVAL_MS = 60000;  // retry cadence
 static constexpr uint32_t DISPLAY_REFRESH_MS    = 1000;  // clock update rate
 
 // ── NTP ──────────────────────────────────────────────────────────────────────
@@ -116,6 +121,11 @@ static void initWiFi()
     WiFiManager wm;
     wm.setConfigPortalTimeout(WIFI_PORTAL_TIMEOUT_S);
     wm.setAPCallback(apCallback);
+    // The default is a single attempt, after which the portal opens. With a
+    // weak signal one failed attempt is common, so try harder first.
+    wm.setConnectRetries(5);
+    wm.setConnectTimeout(20);            // seconds per attempt
+    wm.setCleanConnect(true);            // disconnect before each attempt
 
     if (!wm.autoConnect("WorldClock-AP")) {
         // Portal timed out without a successful connection.
@@ -283,8 +293,9 @@ static void updateDisplay()
 
     // ── Row 3: TZ abbreviations centred under their row-2 times ──────────────
     // "  %-3.3s    %-3.3s    %-3.3s " → "  EDT    MDT    PDT " (2+3+4+3+4+3+1 = 20)
-    snprintf(line, sizeof(line), "  %-3.3s    %-3.3s    %-3.3s ",
-             estAbbr, mstAbbr, pstAbbr);
+    // The final (otherwise blank) column shows '!' while WiFi is down.
+    snprintf(line, sizeof(line), "  %-3.3s    %-3.3s    %-3.3s%c",
+             estAbbr, mstAbbr, pstAbbr, wifiWasLost ? '!' : ' ');
     lcd->setCursor(0, 3);
     lcd->print(line);
 }
@@ -309,7 +320,9 @@ void setup()
 //
 // Priority order:
 //   1. WiFi watchdog  — restarts device via WiFiManager if WiFi is lost
-//                       for more than WIFI_LOSS_RESTART_S seconds.
+//                       for more than WIFI_LOSS_RESTART_S seconds (before
+//                       first NTP sync) or WIFI_LOSS_RESTART_SYNCED_S (after).
+//                       Once synced, the clock keeps running during outages.
 //   2. NTP watchdog   — retries NTP sync every 30 s until successful.
 //   3. Display update — refreshes the clock face once per second.
 // =============================================================================
@@ -319,22 +332,32 @@ void loop()
 
     // ── 1. WiFi watchdog ─────────────────────────────────────────────────────
     if (WiFi.status() != WL_CONNECTED) {
+        static uint32_t lastReconnect = 0;
         if (!wifiWasLost) {
-            wifiWasLost = true;
-            wifiLostAt  = millis();
-            showWiFiLost();
+            wifiWasLost   = true;
+            wifiLostAt    = millis();
+            lastReconnect = millis();
+            if (!ntpSynced) showWiFiLost();
             diagLog("WiFi connection lost");
         }
-        // After WIFI_LOSS_RESTART_S seconds with no WiFi, restart so that
-        // WiFiManager can re-run and prompt for new credentials if needed.
-        if ((millis() - wifiLostAt) > (WIFI_LOSS_RESTART_S * 1000UL)) {
+        // Built-in auto-reconnect can stall on long outages; nudge it.
+        if (millis() - lastReconnect > WIFI_RECONNECT_INTERVAL_MS) {
+            lastReconnect = millis();
+            WiFi.reconnect();
+        }
+        // After the timeout with no WiFi, restart so that WiFiManager can
+        // re-run and open the setup portal if the network has really gone.
+        const uint32_t limitS = ntpSynced ? WIFI_LOSS_RESTART_SYNCED_S
+                                          : WIFI_LOSS_RESTART_S;
+        if ((millis() - wifiLostAt) > (limitS * 1000UL)) {
             diagRestart("wifi-lost-timeout");
         }
-        delay(1000);
-        return;
-    }
-
-    if (wifiWasLost) {
+        if (!ntpSynced) {
+            delay(1000);
+            return;
+        }
+        // Time is already set: fall through and keep the clock face running.
+    } else if (wifiWasLost) {
         wifiWasLost = false;
         diagLog("WiFi reconnected, RSSI %d dBm", WiFi.RSSI());
         syncNTP();   // re-discipline the clock after a gap

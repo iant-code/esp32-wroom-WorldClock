@@ -14,6 +14,7 @@
 // flash partition on any panic; we summarise it at boot and serve it raw.
 // =============================================================================
 #include "diag.h"
+#include "build_stamp.h"
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
@@ -185,6 +186,10 @@ void diagLog(const char* fmt, ...)
     strlcpy(crumb.cause, cause, sizeof(crumb.cause));
     crumb.check = crumbCheck(crumb);
     Serial.flush();
+    // Leave the network cleanly so the router drops our association now.
+    // Otherwise it can still think we're connected when we come back up,
+    // the first reconnect fails, and WiFiManager opens the setup portal.
+    WiFi.disconnect(true, false);        // wifi off, keep saved credentials
     delay(200);
     ESP.restart();
     while (true) {}
@@ -311,10 +316,10 @@ static void handleRoot()
              "Now:     %s\nUptime:  %s\nBoot #:  %u\n"
              "Heap:    free=%u  min=%u  largest=%u\n"
              "WiFi:    %s  RSSI %d dBm\n"
-             "Build:   %s %s\n\n",
+             "Build:   %s\n\n",
              a, b, bootNo,
              ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap(),
-             WiFi.SSID().c_str(), WiFi.RSSI(), __DATE__, __TIME__);
+             WiFi.SSID().c_str(), WiFi.RSSI(), BUILD_STAMP);
     out += line;
 
     out += "Boot history (newest first)\n---------------------------\n";
@@ -414,10 +419,13 @@ static void startOTA()
     ArduinoOTA.onStart([]() {
         diagLog("OTA update started");
     });
+    // Reboot ourselves (via diagRestart) rather than letting ArduinoOTA do a
+    // bare ESP.restart(), so WiFi is shut down cleanly first. The uploader
+    // has already been sent "OK" by the time onEnd runs.
+    ArduinoOTA.setRebootOnSuccess(false);
     ArduinoOTA.onEnd([]() {
         diagLog("OTA update complete, rebooting");
-        strlcpy(crumb.cause, "ota-update", sizeof(crumb.cause));
-        crumb.check = crumbCheck(crumb);
+        diagRestart("ota-update");
     });
     ArduinoOTA.onError([](ota_error_t err) {
         diagLog("OTA update failed, error %u", (unsigned)err);

@@ -6,3 +6,6 @@
 .vscode/launch.json
 .vscode/ipch
 compile_commands.json
+
+# Generated on every build by scripts/build_stamp.py
+src/build_stamp.cpp
